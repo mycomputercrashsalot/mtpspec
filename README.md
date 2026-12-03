@@ -47,6 +47,21 @@ if has_mtp(model):                  # finds model.mtp_layers
 `spec_generate_cycles` is the underlying generator if you want tokens per
 cycle instead of the whole tensor.
 
+## sampled mode too
+
+```python
+from mtpspec import spec_generate_sampled
+
+ids, stats = spec_generate_sampled(model, input_ids, 200, k=4,
+                                   temperature=1.0, generator=torch.Generator().manual_seed(0))
+```
+
+rejection sampling off the same chain: per slot the depth's proposal
+distribution q is tested against the trunk's conditional p, accept with
+probability min(1, p/q), resample from the residual on rejection.
+completion distribution matches sampling from the trunk directly at the
+same temperature.
+
 ## what heads work
 
 any chain attached as `mtp_layers` (on the causal-lm wrapper, the bare
@@ -68,19 +83,39 @@ knowledge — resolvers find the embed/lm_head/mtp chain, the loop only
 needs `output_hidden_states`, `use_cache`, and a croppable kv cache
 (`DynamicCache.crop`, present in recent transformers).
 
+## the cached chain
+
+each MTP depth carries its own KV cache across cycles. every cycle, the
+newly accepted-and-fed positions are pushed through the chain (the
+trunk hiddens come out of the verify forward for free) and each depth's
+output at the new anchor is the next draft base — the ingest IS the
+draft computation. only accepted positions are ingested, so the chain
+stays aligned with the trunk's accepted prefix; rejected drafts never
+touch it. drafting happens in the same full-context regime the chain is
+trained in. on a memorized-trajectory test setup this took the accept
+rate from 0.16 (stateless drafting) to 0.95.
+
 ## honest limits
 
-- greedy only. sampled spec decode needs a different acceptance rule
-  (rejection sampling against the trunk distribution) — deliberately
-  not v1, because greedy-exactness is the property that's provable on
-  a cpu in a quarter second.
-- v1 evaluates the chain statelessly: each depth's block sees only the
-  current anchor position, no cross-cycle KV. drafts are weaker than a
-  fully cached chain; the verify gate keeps output exact either way.
-  accept-rate stats make the cost visible.
-- speedup numbers need real hardware and a trained head. correctness
-  is what this repo proves; the accept rate tells you the rest on your
-  own model.
+- speedup numbers need real hardware and a trained head. correctness is
+  what the test suite proves; `bench/mtp_bench.py` turns the accept rate
+  into tok/s and tok/cycle (measured against the geometric acceptance
+  model) on whatever box you run it. note the loader gotcha: plain
+  `AutoModelForCausalLM.from_pretrained` drops `mtp_layers` weights as
+  unexpected keys — load with code that knows the chain (the toolkit's
+  loader, or trust_remote_code with its modeling file).
+- within a cycle, the k proposals come from the chain's depth outputs at
+  one anchor: depth j's distribution does not condition on the tokens
+  sampled at depths < j. the rejection-sampling math handles
+  history-independent proposals fine (each slot's test uses the
+  distribution the token was actually drawn from), but drafts would be
+  stronger still with a fully autoregressive drafter.
+- the draft loop uses modules 1..k of the chain: module 0 anchored at
+  the last fed position re-proposes the pending token, so it is skipped.
+  a chain of D depths drafts at most D-1 tokens per cycle. this was once
+  a silent off-by-one (modules 0..k-1, every draft one slot early —
+  exact output, chance accept rate, no speedup); the trained-drafter
+  test exists so it cannot come back.
 
 ## develop
 

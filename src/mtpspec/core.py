@@ -13,6 +13,20 @@ import torch
 from .resolve import resolve_embed, resolve_lm_head, resolve_mtp
 
 
+def _call_depth(mod, h, token_emb, past_key_value=None):
+    """Call one MTP depth module with the package's chain contract.
+
+    Preferred signature: mod(h, token_emb, past_key_value=kv) -> (h', kv).
+    Modules with the older two-argument signature still work — they are
+    simply drafted statelessly (no cross-cycle context; exactness is never
+    affected, only the accept rate).
+    """
+    try:
+        return mod(h, token_emb, past_key_value=past_key_value)
+    except TypeError:
+        return mod(h, token_emb)
+
+
 def spec_generate_cycles(model, input_ids, max_new_tokens, k=None):
     """Generator: run spec-decode cycles, yielding (emitted, stats) per cycle.
 
@@ -38,9 +52,17 @@ def spec_generate_cycles(model, input_ids, max_new_tokens, k=None):
             "this model has no MTP head (no mtp_layers found) — spec decoding "
             "needs a checkpoint with an MTP chain attached")
     depths = len(mtp)
-    k = min(k if k else depths, depths)
+    # Draft slots are x_{L+1}..x_{L+k}. Module j anchored at the last fed
+    # position L-1 predicts x_{L+j} (shift j+1 — the training objective in
+    # shift_labels), so module 0's proposal is the pending itself (already
+    # decided) and the USABLE proposals for those slots come from modules
+    # 1..k. A head shallower than 2 depths cannot draft anything the trunk
+    # has not already decided.
+    k = min(k if k else depths - 1, depths - 1)
     if k < 1:
-        raise ValueError("k must be >= 1")
+        raise ValueError(
+            "the MTP chain needs at least 2 depths to draft (module 0 only "
+            "re-proposes the pending token); this model has " + str(depths))
     embed = resolve_embed(model)
     lm_head = resolve_lm_head(model)
 
@@ -54,26 +76,39 @@ def spec_generate_cycles(model, input_ids, max_new_tokens, k=None):
         cache = out.past_key_values
         L = input_ids.shape[1]        # cache length == accepted prefix length
         pending = out.logits[:, -1, :].argmax(dim=-1)      # token for position L
-        h_anchor = out.hidden_states[-1][:, -1:, :]        # [1,1,H] at position L-1
-        last_anchor_tok = input_ids[:, -1:]                 # token at position L-1
+
+        # ── chain prefill: ingest the prompt positions through the MTP
+        # chain, one KV cache per depth. Each depth's block sees the full
+        # ingested history — the same contiguous-positions context the
+        # chain is trained with — so drafting happens in distribution.
+        # The ingest IS the draft computation: module j's output at the
+        # last ingested position (the anchor) is its proposal base for
+        # x_{anchor+j+1}.
+        chain_caches = [None] * depths
+        h_batch = out.hidden_states[-1]                     # [1, L, H]
+        emb_batch = embed(input_ids)                        # [1, L, H]
+        draft_h = [None] * depths                           # per-depth anchor outputs
+        for i, mod in enumerate(mtp):
+            h_batch, kv = _call_depth(mod, h_batch, emb_batch, chain_caches[i])
+            chain_caches[i] = kv
+            draft_h[i] = h_batch[:, -1:, :]                 # [1,1,H] at the anchor
 
         # the first pending is the only token no previous cycle emitted
         stats["emitted"] = 1
         yield [pending.item()], stats
 
         while stats["emitted"] < max_new_tokens:
-            # ── draft: the chain at anchor position L-1. Depth module j's
-            # output predicts shift j+1, so module j at the anchor proposes
-            # x_{L+j}: module 0 proposes x_L (already known — pending),
-            # module 1..k-1 propose x_{L+1}..x_{L+k}. Every depth pairs
-            # with the SAME anchor embedding (the token at L-1), matching
-            # the training-time pairing.
+            # ── draft: modules 1..k from the chain's anchor outputs. Module
+            # j anchored at the last fed position L-1 predicts x_{L+j}
+            # (shift j+1, the training objective), so module 0 re-proposes
+            # the pending and modules 1..k propose x_{L+1}..x_{L+k} —
+            # exactly the slots the verify step below assigns them.
+            # Semantically aligned drafts are what make the accept rate
+            # meaningful; misaligned drafts would still verify exactly (the
+            # gate compares values, not meanings) but accept at chance.
             drafts = []
-            depth_h = h_anchor
-            anchor_emb = embed(last_anchor_tok)             # [1,1,H]
             for i in range(1, k + 1):
-                depth_h, _kv = mtp[i - 1](depth_h, anchor_emb)
-                logits_i = lm_head(depth_h)                 # [1,1,V]
+                logits_i = lm_head(draft_h[i])              # [1,1,V]
                 drafts.append(logits_i[:, -1, :].argmax(dim=-1))
 
             # ── verify: one trunk forward over [pending, d_1..d_k]
@@ -102,17 +137,28 @@ def spec_generate_cycles(model, input_ids, max_new_tokens, k=None):
             yield emitted, stats
 
             # ── roll state forward
-            # the cache now holds 0..L+k (it was fed pending + all k drafts).
-            # accepted-and-fed: through position L+m (pending at L, d_1..d_m
-            # at L+1..L+m) — crop the rejected tail. The correction sits at
-            # position L+m+1: it is accepted but NOT fed, so it becomes the
-            # new pending. the new anchor is the last fed position L+m:
-            # hidden from fed index m, token = feed[:, m].
+            # the trunk cache now holds 0..L+k (it was fed pending + all k
+            # drafts). accepted-and-fed: through position L+m (pending at L,
+            # d_1..d_m at L+1..L+m) — crop the rejected tail. The correction
+            # sits at position L+m+1: it is accepted but NOT fed, so it
+            # becomes the new pending.
             new_L = L + m + 1
             cache.crop(new_L)
+
+            # ── chain ingest: push the accepted-and-fed positions L..L+m
+            # through the MTP chain (trunk hiddens for them came out of the
+            # verify forward). Only accepted positions are ingested, so the
+            # chain stays exactly aligned with the trunk's accepted prefix —
+            # rejected drafts never touch the chain KV. Each depth's output
+            # at the new anchor becomes the next cycle's draft base.
+            h_new = out.hidden_states[-1][:, 0:m + 1, :]    # [1, m+1, H]
+            emb_new = embed(feed[:, 0:m + 1])               # [1, m+1, H]
+            for i, mod in enumerate(mtp):
+                h_new, kv = _call_depth(mod, h_new, emb_new, chain_caches[i])
+                chain_caches[i] = kv
+                draft_h[i] = h_new[:, -1:, :]
+
             pending = correction
-            h_anchor = out.hidden_states[-1][:, m:m + 1, :]
-            last_anchor_tok = feed[:, m:m + 1]
             L = new_L
 
 

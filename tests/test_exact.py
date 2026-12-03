@@ -29,10 +29,12 @@ def test_random_head_is_greedy_exact(tiny_model, k):
     spec_ids, stats = spec_generate(model, prompt, 40, k=k)
     ref = _greedy_reference(model, prompt, 40)
     assert spec_ids.tolist() == ref.tolist()
-    # stats sanity: every cycle drafts k, acceptance can be anything
-    assert stats["k"] == k
+    # stats sanity: every cycle drafts the effective k (module 0 re-proposes
+    # the pending, so a 3-depth chain drafts at most 2 usable tokens)
+    eff_k = min(k, 3 - 1)
+    assert stats["k"] == eff_k
     assert stats["emitted"] == 40
-    assert stats["drafted"] == stats["cycles"] * k
+    assert stats["drafted"] == stats["cycles"] * eff_k
     assert stats["accepted"] <= stats["drafted"]
 
 

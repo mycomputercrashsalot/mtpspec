@@ -17,6 +17,7 @@ models with it (and for the test suite).
 
 from .core import spec_generate, spec_generate_cycles
 from .resolve import has_mtp, resolve_embed, resolve_lm_head, resolve_mtp
+from .sampled import spec_generate_sampled
 from .stream import spec_generate_stream
 
 __version__ = "0.1.0"
@@ -29,4 +30,5 @@ __all__ = [
     "spec_generate",
     "spec_generate_cycles",
     "spec_generate_stream",
+    "spec_generate_sampled",
 ]

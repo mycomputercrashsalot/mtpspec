@@ -9,6 +9,7 @@ the point: the exactness tests prove the verify gate holds even when the
 head proposes garbage.
 """
 
+import copy
 import inspect
 
 import pytest
@@ -48,7 +49,7 @@ class RefMTPModule(nn.Module):
         self.lnorm = RefRMSNorm(hidden)
         self._block_fwd_params = inspect.signature(donor_block.forward).parameters
 
-    def forward(self, h, token_emb):
+    def forward(self, h, token_emb, past_key_value=None):
         h_norm = self.enorm(h)
         x = torch.cat([h_norm, token_emb], dim=-1)
         x = self.eh_proj(x)
@@ -59,6 +60,8 @@ class RefMTPModule(nn.Module):
             block_kwargs["position_embeddings"] = None
         if "use_cache" in params:
             block_kwargs["use_cache"] = True
+        if "past_key_value" in params and past_key_value is not None:
+            block_kwargs["past_key_value"] = past_key_value
 
         out = self.block(x, **block_kwargs)
         present_key_value = None
@@ -84,7 +87,10 @@ def build_tiny_model_with_mtp(depths=3, seed=0, zero_eh=False):
     model.eval()
     chain = []
     for _ in range(depths):
-        donor = model.transformer.h[-1]
+        # deepcopy: the depth blocks train independently of the trunk. passing
+        # the live block would let chain training mutate the trunk itself —
+        # a moving target for the argmax-mimic tests.
+        donor = copy.deepcopy(model.transformer.h[-1])
         mod = RefMTPModule(cfg.n_embd, donor)
         if zero_eh:
             with torch.no_grad():
