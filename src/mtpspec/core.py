@@ -13,6 +13,20 @@ import torch
 from .resolve import resolve_embed, resolve_lm_head, resolve_mtp
 
 
+def _crop_cache(cache, new_len):
+    """Crop a transformers DynamicCache to an absolute length.
+
+    Older transformers took the final absolute size (crop(new_len));
+    newer releases flipped the semantics to crop(-n) meaning "remove n
+    tokens from the end" and raise on positive values. Try the legacy
+    form, fall back to the removal form.
+    """
+    try:
+        cache.crop(new_len)
+    except ValueError:
+        cache.crop(-(cache.get_seq_length() - new_len))
+
+
 def _call_depth(mod, h, token_emb, past_key_value=None):
     """Call one MTP depth module with the package's chain contract.
 
@@ -143,7 +157,7 @@ def spec_generate_cycles(model, input_ids, max_new_tokens, k=None):
             # sits at position L+m+1: it is accepted but NOT fed, so it
             # becomes the new pending.
             new_L = L + m + 1
-            cache.crop(new_L)
+            _crop_cache(cache, new_L)
 
             # ── chain ingest: push the accepted-and-fed positions L..L+m
             # through the MTP chain (trunk hiddens for them came out of the

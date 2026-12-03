@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mtpspec"
-version = "0.1.0"
+version = "0.1.1"
 description = "greedy-exact speculative decoding off a model's own MTP head"
 readme = "README.md"
 requires-python = ">=3.10"

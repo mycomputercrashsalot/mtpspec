@@ -22,7 +22,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-from .core import _call_depth
+from .core import _call_depth, _crop_cache
 from .resolve import resolve_embed, resolve_lm_head, resolve_mtp
 
 
@@ -139,7 +139,7 @@ def spec_generate_sampled(model, input_ids, max_new_tokens, k=None,
 
             # ── roll: crop trunk cache, ingest accepted positions
             new_L = L + m + 1
-            cache.crop(new_L)
+            _crop_cache(cache, new_L)
             h_new = out.hidden_states[-1][:, 0:m + 1, :]
             emb_new = embed(feed[:, 0:m + 1])
             for i, mod in enumerate(mtp):

@@ -20,7 +20,7 @@ from .resolve import has_mtp, resolve_embed, resolve_lm_head, resolve_mtp
 from .sampled import spec_generate_sampled
 from .stream import spec_generate_stream
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "has_mtp",
