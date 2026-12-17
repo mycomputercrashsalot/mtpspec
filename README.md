@@ -47,6 +47,25 @@ if has_mtp(model):                  # finds model.mtp_layers
 `spec_generate_cycles` is the underlying generator if you want tokens per
 cycle instead of the whole tensor.
 
+## bench
+
+no trained head yet? the bench runs anyway — `mtpspec.synth` builds a tiny
+gpt-2 with a random mtp chain, so the harness works out of the box:
+
+```
+python -m mtpspec.bench                     # synthetic model, k sweep
+python -m mtpspec.bench --model ./ckpt_with_mtp --klist 1,2,3,4
+```
+
+the synthetic mode measures the plumbing: per-depth overhead, verify-gate
+cost, how tok/s and accept rate move with k (random drafts accept ~0% of
+the time, so expect spec to be *slower* than plain there — that is the
+verify gate doing its job, and greedy output still matches exactly). the
+`--model` mode on a trained head is where the real numbers come from. both
+report wall time, tok/s, accept rate, measured tokens/cycle against the
+geometric acceptance model, and peak memory (exact on cuda, a process
+high-water mark on cpu, unavailable on mps).
+
 ## sampled mode too
 
 ```python
@@ -98,9 +117,10 @@ rate from 0.16 (stateless drafting) to 0.95.
 ## honest limits
 
 - speedup numbers need real hardware and a trained head. correctness is
-  what the test suite proves; `bench/mtp_bench.py` turns the accept rate
-  into tok/s and tok/cycle (measured against the geometric acceptance
-  model) on whatever box you run it. note the loader gotcha: plain
+  what the test suite proves; `python -m mtpspec.bench` turns the accept
+  rate into tok/s and tok/cycle (measured against the geometric acceptance
+  model) on whatever box you run it — synthetic mode needs no checkpoint at
+  all. note the loader gotcha: plain
   `AutoModelForCausalLM.from_pretrained` drops `mtp_layers` weights as
   unexpected keys — load with code that knows the chain (the toolkit's
   loader, or trust_remote_code with its modeling file).

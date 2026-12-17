@@ -19,6 +19,7 @@ from .core import spec_generate, spec_generate_cycles
 from .resolve import has_mtp, resolve_embed, resolve_lm_head, resolve_mtp
 from .sampled import spec_generate_sampled
 from .stream import spec_generate_stream
+from .synth import build_tiny_model_with_mtp
 
 __version__ = "0.1.1"
 
@@ -31,4 +32,5 @@ __all__ = [
     "spec_generate_cycles",
     "spec_generate_stream",
     "spec_generate_sampled",
+    "build_tiny_model_with_mtp",
 ]
