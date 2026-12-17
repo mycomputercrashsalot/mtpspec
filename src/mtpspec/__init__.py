@@ -21,7 +21,7 @@ from .sampled import spec_generate_sampled
 from .stream import spec_generate_stream
 from .synth import build_tiny_model_with_mtp
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "has_mtp",

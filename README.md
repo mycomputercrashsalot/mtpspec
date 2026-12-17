@@ -27,6 +27,8 @@ visible, not vibes.
 pip install mtpspec
 ```
 
+on pypi too now: [pypi.org/project/mtpspec](https://pypi.org/project/mtpspec)
+
 core dependency is torch alone. transformers is only needed to load
 models with it (and for the test suite).
 
